@@ -15,7 +15,7 @@ Website: https://bethunex.enmotech.com/
 
 ## Requirements
 
-- Disk ≥25G, memory ≥16G (configure in Advanced Settings → Resource Limits before installation; insufficient memory will block installation)
+- Disk ≥25G, CPU ≥4 cores, memory ≥12G (12288 MB, configure in Advanced Settings → Resource Limits before installation; less than 4 cores / 12G will block installation)
 - First startup takes about 10-12 minutes
 
 ## Access and Default Credentials

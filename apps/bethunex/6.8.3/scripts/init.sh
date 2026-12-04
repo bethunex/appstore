@@ -68,34 +68,39 @@ BIND_IP=${BIND_IP:-0.0.0.0}
 valid_ipv4 "$BIND_IP" || { echo "[init][ERROR] BIND_IP 不是合法 IPv4: $BIND_IP" >&2; exit 1; }
 # 资源限制由 1Panel 负责：安装对话框「高级设置」的 CPU/内存会被 1Panel 渲染成
 #   deploy.resources.limits.cpus/memory 并同时注入 CPUS / MEMORY_LIMIT 两个 env。
-# 注意：API 的 memoryLimit 单位是**字节**（UI 里按 MB 填，由前端换算）；
+# 注意：1Panel 后端把 memoryLimit 数字与 memoryUnit 单位直接字符串拼接写入 MEMORY_LIMIT
+#   （如 12288+MB→"12288MB"、12+G→"12G"，单位默认 "M"），并非字节数；
 # 未填时为 0 = 不限制。compose 里不能再写 cpus/mem_limit，否则与 1Panel 注入的
 #   deploy 限制冲突（can't set distinct values on 'cpus' and 'deploy.resources.limits.cpus'）。
 # 6.8.3 实测基线：42 进程空载 RSS 7.6GiB（6 Java + 22 Go + MySQL/milvus/VM），比 6.8.2
-# 的 22.5G 低（Java 改 Go 后堆少了）；仍留峰值余量，推荐 32G、最低 16G。
+# 的 22.5G 低（Java 改 Go 后堆少了）；仍留峰值余量，推荐 32G、最低 12G。
 MEM=$(grep -E '^MEMORY_LIMIT=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "'\"")
 CPUS=$(grep -E '^CPUS=' "$ENV_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "'\"")
-# 归一成 MB：支持字节数（1Panel）与 52g/40960m 这类带单位写法
+# 归一成 MB：兼容 1Panel 传入的多种写法 —— 数字+单位字符串（12288MB / 12G / 512M，大小写不限）。
 MEM_MB=$(echo "$MEM" | awk '{
   v=$0
+  gsub(/[[:space:]]/, "", v)
   if (v == "" || v == "0") { print 0; exit }
-  if (v ~ /[gG]$/) { gsub(/[gG]/, "", v); printf "%d", v * 1024; exit }
-  if (v ~ /[mM]$/) { gsub(/[mM]/, "", v); printf "%d", v; exit }
-  printf "%d", v / 1048576
+  if (v ~ /^[0-9]+([.][0-9]+)?[gG][bB]?$/) { gsub(/[gG][bB]?$/, "", v); printf "%d", v * 1024; exit }
+  if (v ~ /^[0-9]+([.][0-9]+)?[mM][bB]?$/) { gsub(/[mM][bB]?$/, "", v); printf "%d", v; exit }
+  if (v ~ /^[0-9]+([.][0-9]+)?$/) { printf "%d", v / 1048576; exit }
+  print 0
 }')
 if [ -z "$MEM" ] || [ "$MEM" = "0" ]; then
-  echo "[init][ERROR] 未设置容器内存限制：本应用空载约 8G，必须在安装对话框的「高级设置」里填写内存（建议 32768 MB）与 CPU（建议 16 核）。" >&2
-  echo "             0 = 不限制，会让容器吃满宿主内存，因此这里直接阻断。" >&2
+  echo "[init][ERROR] 未设置容器内存限制（1Panel 中 0 = 不限制）。本应用空载约 8G、峰值更高，" >&2
+  echo "             不限制会让容器吃满宿主机内存、影响整机稳定，因此必须显式填写内存（建议 32768 MB，最低 12288 MB）。" >&2
   exit 1
 fi
-if [ -z "$MEM_MB" ] || [ "$MEM_MB" -lt 16384 ] 2>/dev/null; then
-  echo "[init][ERROR] 内存限制 ${MEM_MB}MB 不足（建议 32768MB，最低 16384MB）" >&2
+if [ -z "$MEM_MB" ] || [ "$MEM_MB" -lt 12288 ] 2>/dev/null; then
+  echo "[init][ERROR] 内存限制 ${MEM_MB}MB 不足（建议 32768MB，最低 12288MB）" >&2
   exit 1
 fi
 if [ -z "$CPUS" ] || [ "$CPUS" = "0" ]; then
-  warn "未设置 CPU 限制（高级设置 → CPU），容器将不限制 CPU 核数"
-elif [ "$CPUS" -lt 8 ] 2>/dev/null; then
-  warn "CPU 限制 ${CPUS} 核偏小（42 个常驻进程，建议 ≥16）"
+  echo "[init][ERROR] 未设置 CPU 限制（1Panel 中 0 = 不限制）。本应用最低需 4 核，请填写 CPU ≥ 4（建议 16 核）。" >&2
+  exit 1
+elif [ "$CPUS" -lt 4 ] 2>/dev/null; then
+  echo "[init][ERROR] CPU 限制 ${CPUS} 核不足（最低 4 核，建议 16 核）" >&2
+  exit 1
 fi
 # 磁盘闸门按应用目录所在文件系统算（1Panel 可装到非默认路径，写死 /opt/1panel/apps 会取空跳过）
 FREE_G=$(df -Pk "$ROOT" 2>/dev/null | awk 'NR==2{print int($4/1048576)}')
